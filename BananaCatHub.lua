@@ -1,5 +1,132 @@
 --[[ BANANACAT HUB v1.2 ]]
 
+-- SERVER
+if game:GetService("RunService"):IsServer() then
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local RunService = game:GetService("RunService")
+
+	local DAMAGE, COOLDOWN = 10, 0.15
+	local SPEED, HEIGHT, MAX_DISTANCE = 80, 9, 300
+
+	local old = ReplicatedStorage:FindFirstChild("BananaFarm")
+	if old then old:Destroy() end
+	local remote = Instance.new("RemoteEvent")
+	remote.Name = "BananaFarm"
+	remote.Parent = ReplicatedStorage
+
+	-- Any living NPC with a Humanoid counts as a monster
+	local function check(model)
+		if typeof(model) ~= "Instance" or not model:IsA("Model") then return end
+		if not model:IsDescendantOf(workspace) or Players:GetPlayerFromCharacter(model) then return end
+		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+		if humanoid and root and humanoid.Health > 0 then
+			return humanoid, root
+		end
+	end
+
+	local function nearestNamed(name, position)
+		local best, bestDistance = nil, MAX_DISTANCE
+		for _, o in ipairs(workspace:GetDescendants()) do
+			if o:IsA("Humanoid") and o.Parent.Name == name then
+				local _, root = check(o.Parent)
+				if root and (root.Position - position).Magnitude < bestDistance then
+					best, bestDistance = o.Parent, (root.Position - position).Magnitude
+				end
+			end
+		end
+		return best
+	end
+
+	local jobs = {}
+
+	local function stop(player)
+		local job = jobs[player]
+		jobs[player] = nil
+		player:SetAttribute("Farming", false)
+		local root = job and job.character:FindFirstChild("HumanoidRootPart")
+		if root then root.Anchored = false end
+	end
+
+	remote.OnServerEvent:Connect(function(player, action, target)
+		stop(player)
+		if action ~= "start" then return end
+		local _, root = check(target)
+		local character = player.Character
+		local myRoot = character and character:FindFirstChild("HumanoidRootPart")
+		if not (root and myRoot) then return end
+		if (root.Position - myRoot.Position).Magnitude > MAX_DISTANCE then return end
+		jobs[player] = { target = target, name = target.Name, character = character, hit = 0, search = 0 }
+		player:SetAttribute("Farming", true)
+	end)
+
+	Players.PlayerRemoving:Connect(function(player) jobs[player] = nil end)
+
+	RunService.Heartbeat:Connect(function(dt)
+		for player, job in pairs(jobs) do
+			local character = job.character
+			local me = character:FindFirstChildOfClass("Humanoid")
+			local myRoot = character:FindFirstChild("HumanoidRootPart")
+			if player.Character ~= character or not (me and myRoot) or me.Health <= 0 then
+				stop(player)
+				continue
+			end
+
+			local humanoid, root = check(job.target)
+			if not humanoid then
+				-- wait for the next monster with the same name
+				if os.clock() >= job.search then
+					job.search = os.clock() + 0.5
+					job.target = nearestNamed(job.name, myRoot.Position)
+				end
+				continue
+			end
+
+			local goal = root.Position + Vector3.new(0, HEIGHT, 0)
+			local offset = goal - myRoot.Position
+			local arrived = offset.Magnitude <= SPEED * dt
+			myRoot.Anchored = true
+			character:PivotTo(CFrame.new(arrived and goal or myRoot.Position + offset.Unit * SPEED * dt))
+
+			if arrived and os.clock() - job.hit >= COOLDOWN then
+				job.hit = os.clock()
+				humanoid:TakeDamage(DAMAGE)
+			end
+		end
+	end)
+
+	-- Test dummies
+	local function spawnMonster(position)
+		local model = Instance.new("Model")
+		model.Name = "Bandit"
+		local root = Instance.new("Part")
+		root.Name = "HumanoidRootPart"
+		root.Size = Vector3.new(4, 6, 2)
+		root.Position = position
+		root.Anchored = true
+		root.BrickColor = BrickColor.new("Bright red")
+		root.Parent = model
+		local humanoid = Instance.new("Humanoid")
+		humanoid.RequiresNeck = false
+		humanoid.BreakJointsOnDeath = false
+		humanoid.Parent = model
+		model.PrimaryPart = root
+		model.Parent = workspace
+		humanoid.Died:Connect(function()
+			task.wait(3)
+			model:Destroy()
+			spawnMonster(position)
+		end)
+	end
+
+	for i = 1, 5 do
+		spawnMonster(Vector3.new(i * 9 - 27, 3, -20))
+	end
+	return
+end
+
+-- CLIENT
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
