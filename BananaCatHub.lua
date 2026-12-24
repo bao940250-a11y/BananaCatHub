@@ -263,147 +263,102 @@ button(info, "Print to Output", nil, nil, function()
 	end
 end)
 
-button(section(mainPage, "Shortcuts"), "Open Monster Scanner", nil, nil, function()
+button(section(mainPage, "Shortcuts"), "Open Combat", nil, nil, function()
 	showTab("Combat")
 end)
 
--- Monster scanner logic
-local scannerEnabled = false
-local nearestMonster = nil
-local monsterList = {}
-
-local function getMonsterData(model)
-	if not model or not model:IsA("Model") then return nil end
-
-	local humanoid = model:FindFirstChildOfClass("Humanoid")
-	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
-	if not humanoid or not root or humanoid.Health <= 0 then return nil end
-
-	local character = player.Character
-	local playerRoot = character and character:FindFirstChild("HumanoidRootPart")
-	if not playerRoot then return nil end
-
-	return {
-		Model = model,
-		Name = model.Name,
-		HP = math.floor(humanoid.Health),
-		MaxHP = math.floor(humanoid.MaxHealth),
-		Distance = math.floor((root.Position - playerRoot.Position).Magnitude),
-	}
+-- Monster detection: any living NPC with a Humanoid
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local humanoids = {}
+local function track(o)
+	if o:IsA("Humanoid") then humanoids[o] = true end
 end
+for _, o in ipairs(workspace:GetDescendants()) do track(o) end
+connect(workspace.DescendantAdded, track)
 
 local function scanMonsters()
+	local character = player.Character
+	local myRoot = character and character:FindFirstChild("HumanoidRootPart")
 	local results = {}
-	for _, model in ipairs(CollectionService:GetTagged("Monster")) do
-		if model:IsDescendantOf(workspace) then
-			local data = getMonsterData(model)
-			if data then table.insert(results, data) end
+	for humanoid in pairs(humanoids) do
+		local model = humanoid.Parent
+		if not model or not humanoid:IsDescendantOf(workspace) then
+			humanoids[humanoid] = nil
+		elseif myRoot and model:IsA("Model") and humanoid.Health > 0
+			and not Players:GetPlayerFromCharacter(model) then
+			local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+			if root then
+				table.insert(results, {
+					Model = model,
+					Name = model.Name,
+					HP = math.floor(humanoid.Health),
+					Distance = math.floor((root.Position - myRoot.Position).Magnitude),
+				})
+			end
 		end
 	end
-	table.sort(results, function(a, b) return a.Distance < b.Distance end)
-	monsterList = results
-	nearestMonster = results[1]
+	table.sort(results, function(x, y) return x.Distance < y.Distance end)
 	return results
 end
 
 -- Combat page
-local scanner = section(combatPage, "Monster Scanner")
-local switchRow = text(scanner, "Auto scan", { Size = UDim2.new(1, 0, 0, 24) })
-local switch = button(switchRow, "", UDim2.fromOffset(44, 22))
-switch.Position = UDim2.new(1, -44, 0, 1)
-local knob = make("Frame", {
-	Size = UDim2.fromOffset(16, 16),
-	Position = UDim2.fromOffset(3, 3),
-	BackgroundColor3 = C.White,
-	BorderSizePixel = 0,
-}, switch)
-corner(knob, 8)
+local selected, selectedName = nil, nil
+local farm = section(combatPage, "Farm")
+local selectedValue = row(farm, "Selected")
+local statusValue = row(farm, "Status")
+local farmButton = button(farm, "Farm monster")
 
-local countValue = row(scanner, "Monsters found")
-local nearestValue = row(scanner, "Nearest")
-local refreshButton = button(scanner, "Refresh now")
+farmButton.Activated:Connect(function()
+	local remote = ReplicatedStorage:FindFirstChild("BananaFarm")
+	if not remote then
+		statusValue.Text = "Server script missing"
+	elseif player:GetAttribute("Farming") then
+		remote:FireServer("stop")
+	elseif selected and selected.Parent then
+		remote:FireServer("start", selected)
+	else
+		statusValue.Text = "Select a monster"
+	end
+end)
 
-local listCard = section(combatPage, "Monster list")
+local function showFarming()
+	local on = player:GetAttribute("Farming") == true
+	farmButton.Text = on and "Stop farming" or "Farm monster"
+	farmButton.BackgroundColor3 = on and C.Green or C.Button
+	statusValue.Text = on and "Farming" or "Idle"
+end
+connect(player:GetAttributeChangedSignal("Farming"), showFarming)
+showFarming()
+
+local listCard = section(combatPage, "Monsters (tap to select)")
 local emptyLabel = text(listCard, "No monsters found", { TextColor3 = C.Gray })
-local rows = {}
+local entries = {}
 
 local function refreshList()
-	countValue.Text = tostring(#monsterList)
-	nearestValue.Text = nearestMonster
-		and string.format("%s (%d studs)", nearestMonster.Name, nearestMonster.Distance)
-		or "None"
-	emptyLabel.Visible = #monsterList == 0
+	local monsters = scanMonsters()
+	emptyLabel.Visible = #monsters == 0
+	selectedValue.Text = selectedName or "None"
 
-	for i, data in ipairs(monsterList) do
-		if not rows[i] then
-			rows[i] = row(listCard, "")
+	for i, data in ipairs(monsters) do
+		local entry = entries[i]
+		if not entry then
+			entry = {}
+			entry.button = button(listCard, "", UDim2.new(1, 0, 0, 28))
+			entry.button.Activated:Connect(function()
+				selected, selectedName = entry.model, entry.model.Name
+				refreshList()
+			end)
+			entries[i] = entry
 		end
-		local label = rows[i].Parent
-		label.Visible = true
-		label.Text = data.Name
-		label.TextColor3 = i == 1 and C.Gold or C.White
-		label.Size = UDim2.new(1, 0, 0, 20)
-		rows[i].Text = string.format("HP %d/%d  %d studs", data.HP, data.MaxHP, data.Distance)
+		entry.model = data.Model
+		entry.button.Visible = true
+		entry.button.Text = string.format("%s  HP %d  %d studs", data.Name, data.HP, data.Distance)
+		entry.button.BackgroundColor3 = data.Model == selected and C.Green or C.Button
 	end
-	for i = #monsterList + 1, #rows do
-		rows[i].Parent.Visible = false
+	for i = #monsters + 1, #entries do
+		entries[i].button.Visible = false
 	end
 end
-
-switch.Activated:Connect(function()
-	scannerEnabled = not scannerEnabled
-	tween(switch, { BackgroundColor3 = scannerEnabled and C.Green or C.Button })
-	tween(knob, { Position = UDim2.fromOffset(scannerEnabled and 25 or 3, 3) })
-end)
-
-refreshButton.Activated:Connect(function()
-	scanMonsters()
-	refreshList()
-end)
-
--- Attack (the server script validates every hit)
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local autoAttack, fastAttack = false, false
-local attack = section(combatPage, "Attack")
-
-local function toggleRow(card, name, onChange)
-	local label = text(card, name, { Size = UDim2.new(1, 0, 0, 24) })
-	local toggle = button(label, "OFF", UDim2.fromOffset(44, 22))
-	toggle.Position = UDim2.new(1, -44, 0, 1)
-	local on = false
-	toggle.Activated:Connect(function()
-		on = not on
-		toggle.Text = on and "ON" or "OFF"
-		tween(toggle, { BackgroundColor3 = on and C.Green or C.Button })
-		onChange(on)
-	end)
-end
-
-toggleRow(attack, "Auto attack", function(on) autoAttack = on end)
-toggleRow(attack, "Fast attack", function(on) fastAttack = on end)
-local targetValue = row(attack, "Target")
-
-local sinceAttack = 0
-connect(RunService.Heartbeat, function(dt)
-	sinceAttack = sinceAttack + dt
-	if not autoAttack then
-		targetValue.Text = "-"
-		return
-	end
-	if sinceAttack < (fastAttack and 0.17 or 0.52) then return end
-	sinceAttack = 0
-
-	local remote = ReplicatedStorage:FindFirstChild("BananaAttack")
-	local target = scanMonsters()[1]
-	if not remote then
-		targetValue.Text = "Server script missing"
-	elseif target and target.Distance <= 17 then
-		targetValue.Text = target.Name
-		remote:FireServer(target.Model, fastAttack)
-	else
-		targetValue.Text = "Out of range"
-	end
-end)
 
 -- Settings page
 local window = section(settingsPage, "Window")
@@ -423,14 +378,12 @@ connect(RunService.Heartbeat, function(dt)
 		and string.format("%d/%d", math.floor(humanoid.Health), math.floor(humanoid.MaxHealth)) or "-"
 	speedValue.Text = humanoid and tostring(math.floor(humanoid.WalkSpeed)) or "-"
 
-	if scannerEnabled then
-		scanMonsters()
+	if pages.Combat.page.Visible then
 		refreshList()
 	end
 end)
 
 gui.Destroying:Connect(function()
-	scannerEnabled = false
 	for _, connection in ipairs(connections) do
 		connection:Disconnect()
 	end
